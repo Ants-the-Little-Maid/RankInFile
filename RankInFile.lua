@@ -17,7 +17,9 @@
 
 local ADDON_NAME, ns = ...
 
-local MAX_BUTTONS = 12
+local MAX_BUTTONS = 24 -- each also needs its key binding entries in Bindings.xml
+local RANK_KEYS = 12   -- ranks per button with a key binding of their own (Bindings.xml matches)
+local ROW_LENGTH = 12  -- floating buttons without a saved spot sit in rows of this many
 -- Button frames are BUTTON_PREFIX .. n. Macros and key bindings click them by
 -- this name, so changing it breaks every macro on the bars (see the move from
 -- Rank Flyout below).
@@ -56,6 +58,7 @@ local function CutUTF8(s, n)
 	return s:sub(1, n)
 end
 ns.MAX_BUTTONS = MAX_BUTTONS
+ns.RANK_KEYS = RANK_KEYS
 
 -- Other files (picker, minimap) listen for changes to buttons or the spellbook.
 -- Calls are batched into one notification per frame.
@@ -149,9 +152,11 @@ local function MacroTag(index)
 	return ("%s%d RightButton;"):format(BUTTON_PREFIX, index)
 end
 
--- The key binding command for button n of the given frame-name prefix.
-local function ClickAction(prefix, n)
-	return ("CLICK %s%d:LeftButton"):format(prefix, n)
+-- The key binding command that clicks button n of the given frame-name prefix
+-- with the given mouse button name: LeftButton (the chosen rank) by default.
+-- Bindings.xml also has Lowest, Below and Rank1 to Rank12 for each button.
+local function ClickAction(prefix, n, mouseButton)
+	return ("CLICK %s%d:%s"):format(prefix, n, mouseButton or "LeftButton")
 end
 
 -- Calls fn(macroIndex, name, icon, body) for each macro, character macros
@@ -484,12 +489,15 @@ local ARROW_ONCLICK = [[
 	if flyout:IsShown() then flyout:Hide() else flyout:Show() end
 ]]
 
--- Rank button: left-click makes this rank the main button's spell.
+-- Rank button: left-click makes this rank the main button's spell, and the
+-- rank under it the spell for the "one rank below" key (see SetRankKeys).
 -- Right-click casts this rank once without changing the main button.
 local RANK_PRECLICK = [[
 	if button == "LeftButton" then
 		if not down then
-			self:GetFrameRef("main"):SetAttribute("spell", self:GetAttribute("spell"))
+			local main = self:GetFrameRef("main")
+			main:SetAttribute("*spell-Below", self:GetAttribute("rf-below"))
+			main:SetAttribute("spell", self:GetAttribute("spell"))
 			self:GetFrameRef("flyout"):Hide()
 		end
 		return false
@@ -751,7 +759,10 @@ local function PlaceButton(b, cfg)
 	if cfg.point then
 		b:SetPoint(cfg.point[1], UIParent, cfg.point[2], cfg.point[3], cfg.point[4])
 	else
-		b:SetPoint("CENTER", UIParent, "CENTER", (b.index - 1) * (BUTTON_SIZE + 6), -120)
+		-- Buttons 1-12 in a row below the middle of the screen, 13-24 in a row under that.
+		local col = (b.index - 1) % ROW_LENGTH
+		local row = math.floor((b.index - 1) / ROW_LENGTH)
+		b:SetPoint("CENTER", UIParent, "CENTER", col * (BUTTON_SIZE + 6), -120 - row * (BUTTON_SIZE + 6))
 	end
 	b:SetScale(db.scale)
 
@@ -761,6 +772,81 @@ local function PlaceButton(b, cfg)
 	b:SetAlpha(float and 1 or 0)
 	b:EnableMouse(float)
 	b.arrow:EnableMouse(float)
+end
+
+-------------------------------------------------------------------------------
+-- Key Bindings > Rank in File
+-------------------------------------------------------------------------------
+-- Besides LeftButton (the chosen rank), each button has key bindings that click
+-- it with the names Lowest, Below and Rank1 to Rank12 (Bindings.xml). The
+-- secure button template reads "spell-Lowest" and so on for those clicks; the
+-- leading "*" makes an attribute match whatever modifier keys are held with
+-- the key. A rank number the spellbook doesn't list gets type "" (nothing to
+-- do), so its key casts nothing instead of falling back to the chosen rank.
+local NOOP = ATTRIBUTE_NOOP or ""
+
+-- The spell one rank below spellID in ranks (lowest first), or spellID itself
+-- if it is the lowest.
+local function BelowOf(ranks, spellID)
+	for k, entry in ipairs(ranks) do
+		if entry.spellID == spellID then return (ranks[k - 1] or entry).spellID end
+	end
+end
+
+local function SetRankKeys(b, ranks, chosen)
+	local byRank = {}
+	for _, entry in ipairs(ranks) do
+		if entry.rank then byRank[entry.rank] = entry.spellID end
+	end
+	for k = 1, RANK_KEYS do
+		b:SetAttribute("*spell-Rank" .. k, byRank[k])
+		b:SetAttribute("*type-Rank" .. k, not byRank[k] and NOOP or nil)
+	end
+	b:SetAttribute("*spell-Lowest", ranks[1] and ranks[1].spellID)
+	b:SetAttribute("*spell-Below", chosen and BelowOf(ranks, chosen))
+end
+
+-- A rank's name ("Rank 3") can arrive after the spellbook lists the spell.
+-- Until then the rank has no number, so it gets no rank key and its row reads
+-- "(not known)". Ask the client to load such a spell's data, once per session,
+-- and rebuild when a number shows up (SPELL_TEXT_UPDATE or
+-- SPELL_DATA_LOAD_RESULT, in the event handler). Asking once keeps a spell that
+-- really has no rank name from asking again on every rebuild.
+local textAsked, textWaiting = {}, {}
+local function WatchRankText(ranks)
+	for _, entry in ipairs(ranks) do
+		local id = entry.spellID
+		if not entry.rank and not textAsked[id] then
+			textAsked[id], textWaiting[id] = true, true
+			if C_Spell.RequestLoadSpellData then C_Spell.RequestLoadSpellData(id) end
+		end
+	end
+end
+
+-- Names for button n's rows in Key Bindings. WoW reads them each time it draws
+-- a row, so they follow the button's spell.
+local function NameBindings(index)
+	local cfg = charDB and charDB.buttons[index]
+	local b = buttons[index]
+	local family = cfg and cfg.family
+	local head = family and ("Button %d: %s"):format(index, family) or ("Button %d (empty)"):format(index)
+	-- Rank numbers the spellbook lists, once it lists this spell at all.
+	local known
+	if family and b and b.ranks and #b.ranks > 0 then
+		known = {}
+		for _, entry in ipairs(b.ranks) do
+			if entry.rank then known[entry.rank] = true end
+		end
+	end
+	local function name(mouseButton, text)
+		_G["BINDING_NAME_" .. ClickAction(BUTTON_PREFIX, index, mouseButton)] = text
+	end
+	name("LeftButton", head .. ", chosen rank")
+	name("Lowest", head .. ", lowest rank")
+	name("Below", head .. ", one rank below")
+	for k = 1, RANK_KEYS do
+		name("Rank" .. k, ("%s Rank %d%s"):format(head, k, (known and not known[k]) and " (not known)" or ""))
+	end
 end
 
 local function Rebuild(index)
@@ -773,10 +859,12 @@ local function Rebuild(index)
 			-- A key still bound to this button must not keep casting its old spell.
 			b.ranks = nil
 			b:SetAttribute("rf-count", 0)
+			SetRankKeys(b, {}, nil)
 			rebuilding = true
 			b:SetAttribute("spell", nil)
 			rebuilding = false
 		end
+		NameBindings(index)
 		return
 	end
 	b = b or CreateMainButton(index)
@@ -784,6 +872,7 @@ local function Rebuild(index)
 	local ranks = cfg.family and CollectRanks(cfg.family) or {}
 	b.ranks = ranks
 	local count = #ranks
+	WatchRankText(ranks)
 
 	-- A button moved over from Rank Flyout knows its rank only by subtext
 	-- ("Rank 3"), because the spellbook may not be loaded when it is moved.
@@ -817,6 +906,7 @@ local function Rebuild(index)
 		local entry = ranks[count - i + 1] -- highest first
 		rb.spellID = entry.spellID
 		rb:SetAttribute("spell", entry.spellID)
+		rb:SetAttribute("rf-below", BelowOf(ranks, entry.spellID)) -- for the "one rank below" key
 		rb.icon:SetTexture(C_Spell.GetSpellTexture(entry.spellID) or EMPTY_ICON)
 		rb.rankText:SetText(RankLabel(entry))
 		rb:Show()
@@ -831,6 +921,8 @@ local function Rebuild(index)
 	b:Show()
 	LayoutFlyout(b, count)
 
+	SetRankKeys(b, ranks, chosen)
+	NameBindings(index)
 	rebuilding = true
 	b:SetAttribute("spell", chosen)
 	rebuilding = false
@@ -1003,6 +1095,8 @@ local HELP = {
 	"Drag a button onto an action bar to use it from there.",
 	"  On the bar: click or hotkey casts, right-click opens the rank menu.",
 	"/rf macro <n> - pick up button n's macro to place on a bar",
+	"Options > Keybindings > Rank in File: keys for each button's chosen rank,",
+	"  lowest rank, one rank below the chosen one, and Rank 1 to " .. RANK_KEYS .. ".",
 	"/rf float on | off - show or hide the floating buttons",
 	"/rf set <n> <spell name> - change what button n holds",
 	"/rf remove <n> - remove button n and its macro",
@@ -1141,9 +1235,13 @@ SLASH_RANKINFILE1 = "/rankinfile"
 SLASH_RANKINFILE2 = "/rf"
 SlashCmdList.RANKINFILE = HandleSlash
 
+-- Key Bindings section and row names. Bindings.xml puts every row in the
+-- BINDING_HEADER_RANKINFILE section, with a blank spacer row (header=) before
+-- each button after the first. Rebuild renames a button's rows after its spell.
 BINDING_HEADER_RANKINFILE = "Rank in File"
 for i = 1, MAX_BUTTONS do
-	_G["BINDING_NAME_" .. ClickAction(BUTTON_PREFIX, i)] = "Rank in File button " .. i
+	if i > 1 then _G["BINDING_HEADER_RANKINFILE_GAP" .. i] = "" end
+	NameBindings(i)
 end
 
 -------------------------------------------------------------------------------
@@ -1380,6 +1478,9 @@ events:SetScript("OnEvent", function(self, event, arg1)
 		db.minimap = db.minimap or {}
 		db.minimap.angle = db.minimap.angle or 200
 		ns.db = db
+		-- Key Bindings rows carry the buttons' spell names from the start, before
+		-- the spellbook loads (the settings search reads names once).
+		for i = 1, MAX_BUTTONS do NameBindings(i) end
 		for _, func in ipairs(loadedCallbacks) do func() end
 
 		self:RegisterEvent("PLAYER_LOGIN")
@@ -1393,12 +1494,20 @@ events:SetScript("OnEvent", function(self, event, arg1)
 		self:RegisterEvent("ACTIONBAR_SLOT_CHANGED")
 		self:RegisterEvent("ACTIONBAR_PAGE_CHANGED")
 		self:RegisterEvent("UPDATE_MACROS")
+		self:RegisterEvent("SPELL_TEXT_UPDATE")
+		self:RegisterEvent("SPELL_DATA_LOAD_RESULT")
 		self:SetScript("OnUpdate", OnUpdate)
 	elseif event == "PLAYER_LOGIN" then
 		loggedIn = true
 		CatchUp()
 		RebuildAll()
 		ns.Changed()
+	elseif event == "SPELL_TEXT_UPDATE" or event == "SPELL_DATA_LOAD_RESULT" then
+		-- A button's rank that had no number may now have one (WatchRankText).
+		if arg1 and textWaiting[arg1] and RankNumber(C_Spell.GetSpellSubtext(arg1)) then
+			textWaiting[arg1] = nil
+			QueueCatchUp(true)
+		end
 	elseif event == "SPELLS_CHANGED" or event == "LEARNED_SPELL_IN_SKILL_LINE" then
 		QueueCatchUp(true) -- the spellbook may also have just loaded (AdoptShared040)
 		ns.Changed() -- the picker refreshes even if the rebuild waits for combat to end

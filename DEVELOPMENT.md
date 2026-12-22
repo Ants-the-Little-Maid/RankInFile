@@ -4,9 +4,10 @@ How the addon is built and tested, the rules its code keeps, and how a release i
 player-facing overview, the design notes ("How it works") and the in-client checklist are in
 [README.md](README.md); version history is in [CHANGELOG.md](CHANGELOG.md).
 
-**Status:** version 0.4.3, released 2026-11-10 on GitHub and CurseForge (project 1788587).
-The smoke test passes 161 of 161 locally and in GitHub Actions. 0.4.3 hasn't been run in the
-Forever client yet; the README's "Points to check in the client" lists what to look at.
+**Status:** version 0.5.0-beta1, released 2026-12-23 as a beta on GitHub (pre-release) and
+CurseForge (project 1788587); the last full release is 0.4.3. The smoke test passes 193 of 193
+locally under Lua 5.1. 0.5.0-beta1 hasn't been run in the Forever client yet; the README's
+"Points to check in the client" lists what to look at.
 
 ## Target
 
@@ -27,7 +28,7 @@ flags and the widget method's `SecretArguments` (see [Rules](#rules)).
 | `RankInFile.lua` | Everything secure and stateful: spellbook scan, macros, finding the bar slot that holds a macro, drawing, the secure snippets, button and menu construction, layout, slash commands, the move from Rank Flyout, the 0.4.0 hand-out, events |
 | `Picker.lua` | The spell picker window. Nothing secure; it calls the core through `ns` |
 | `Minimap.lua` | Minimap button and its settings menu (`MenuUtil.CreateContextMenu`) |
-| `Bindings.xml` | The 12 `CLICK RankInFileButtonN:LeftButton` key bindings |
+| `Bindings.xml` | 15 key bindings per button (360 rows), all in the `BINDING_HEADER_RANKINFILE` section: `CLICK RankInFileButtonN:` followed by `LeftButton`, `Lowest`, `Below`, then `Rank1` to `Rank12`. `MAX_BUTTONS` and `RANK_KEYS` in `RankInFile.lua` must match |
 | `tests/rankinfile_smoke.lua` | Loads all three Lua files against stub WoW functions and checks behaviour |
 | `.github/workflows/release.yml` | Smoke test on every push and pull request; packaging on `v*` tags |
 | `.pkgmeta` | BigWigs packager settings: leaves `tests`, `DEVELOPMENT.md` and `CLAUDE.md` out of the zip |
@@ -56,11 +57,23 @@ flags and the widget method's `SecretArguments` (see [Rules](#rules)).
 
 These are the things a change is most likely to break.
 
-- **Frame names and the macro body are a contract.** Bar macros and key bindings click
-  `RankInFileButtonN` by name, and the addon finds its own macros by the text
-  `RankInFileButtonN RightButton;` in the body (`MacroTag`). Renaming `BUTTON_PREFIX` or
-  changing the body format strands every macro already on a bar unless a move is written for
-  it, as was done for Rank Flyout in 0.4.0.
+- **Frame names, binding names and the macro body are a contract.** Bar macros and key
+  bindings click `RankInFileButtonN` by name, and the addon finds its own macros by the text
+  `RankInFileButtonN RightButton;` in the body (`MacroTag`). Saved key bindings refer to the
+  full command, so the click names after the colon (`LeftButton`, `Lowest`, `Below`,
+  `RankK`) are part of it too. Renaming any of these, or changing the body format, strands
+  every macro and key already set unless a move is written for it, as was done for Rank
+  Flyout in 0.4.0.
+- **Rank keys are attributes on the main button.** `SetRankKeys` sets `*spell-RankK`,
+  `*spell-Lowest` and `*spell-Below`; a rank number the spellbook lacks gets
+  `*type-RankK = ""` (`ATTRIBUTE_NOOP`) so its key doesn't fall back to the plain `spell`
+  attribute. `RANK_PRECLICK` copies the chosen rank button's `rf-below` into `*spell-Below`,
+  so that key follows a rank chosen in combat. A rank whose name ("Rank 3") hasn't loaded has
+  no number and so no key; `WatchRankText` asks the client to load that spell's data once per
+  session, and `SPELL_TEXT_UPDATE` / `SPELL_DATA_LOAD_RESULT` queue a rebuild when a number
+  appears. Binding row names (`BINDING_NAME_*`) are set by
+  `NameBindings` at load, on `ADDON_LOADED` and on every rebuild; WoW reads them when it draws
+  a row, but the settings search reads them only once.
 - **Character macros only.** The addon makes, edits and deletes character macros only
   (`ForEachMacro(fn, true)`). Account macros are shared by every character while buttons are
   per character, so editing one would change another character's bar.

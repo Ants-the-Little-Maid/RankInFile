@@ -242,8 +242,9 @@ events.scripts.OnEvent(events, "PLAYER_LOGIN")
 check(RankInFileButton1 == nil, "no buttons before /rf add")
 
 -- A new login: the addon loads afresh with this character's saved buttons
--- (account settings carry over).
-local function NewSession(charDB, guid)
+-- (account settings carry over). beforeLogin runs between ADDON_LOADED and
+-- PLAYER_LOGIN.
+local function NewSession(charDB, guid, beforeLogin)
 	RankInFileCharDB, playerGUID = charDB, guid
 	ns = {}
 	for _, file in ipairs({ "RankInFile.lua", "Picker.lua", "Minimap.lua" }) do
@@ -254,6 +255,7 @@ local function NewSession(charDB, guid)
 		if ev and ev.ADDON_LOADED then events = f end
 	end
 	events.scripts.OnEvent(events, "ADDON_LOADED", "RankInFile")
+	if beforeLogin then beforeLogin() end
 	events.scripts.OnEvent(events, "PLAYER_LOGIN")
 end
 
@@ -948,6 +950,232 @@ do
 	for i = n0 + 4, n0 + 1, -1 do book[i] = nil end
 	index()
 	events.scripts.OnEvent(events, "SPELLS_CHANGED")
+end
+
+-- Up to 24 buttons. Each has its key bindings and names for them; 13-24 start
+-- in a second row under 1-12; a 25th is refused.
+do
+	check(ns.MAX_BUTTONS == 24, "24 buttons per character")
+	-- Bindings.xml: per button, LeftButton, Lowest, Below, then Rank1 to Rank12,
+	-- all in the Rank in File section, each with a name, and a spacer row
+	-- (a header unique to that button) before every button after the first.
+	local f = io and io.open and io.open((ADDON_DIR or ".") .. "/Bindings.xml", "r")
+	check(f ~= nil, "Bindings.xml can be read")
+	if f then
+		local xml = f:read("*a")
+		f:close()
+		local want = {}
+		for n = 1, ns.MAX_BUTTONS do
+			for _, m in ipairs({ "LeftButton", "Lowest", "Below" }) do want[#want + 1] = { n, m } end
+			for k = 1, ns.RANK_KEYS do want[#want + 1] = { n, "Rank" .. k } end
+		end
+		local i, ok, headers, seen = 0, true, 0, {}
+		for attrs in xml:gmatch("<Binding ([^>]*)/>") do
+			i = i + 1
+			local name = attrs:match('name="([^"]+)"')
+			local w = want[i]
+			ok = ok and w and name == ("CLICK RankInFileButton%d:%s"):format(w[1], w[2])
+				and attrs:find('category="BINDING_HEADER_RANKINFILE"', 1, true) ~= nil
+				and type(_G["BINDING_NAME_" .. name]) == "string"
+			local h = attrs:match('header="([^"]+)"')
+			if h then
+				headers = headers + 1
+				ok = ok and w and w[2] == "LeftButton" and w[1] > 1 and not seen[h]
+				seen[h] = true
+			end
+		end
+		check(ok and i == #want and i == 24 * 15, "Bindings.xml has every row in order, each named, in its own section (" .. i .. ")")
+		check(headers == ns.MAX_BUTTONS - 1, "a spacer row before each button after the first")
+		check(BINDING_HEADER_RANKINFILE == "Rank in File", "the section is called Rank in File")
+	end
+
+	local realSetPoint, spots = Frame.SetPoint, {}
+	Frame.SetPoint = function(self, p, rel, rp, x, y)
+		if self.index and rel == UIParent then spots[self.index] = { x, y } end
+		return realSetPoint(self, p, rel, rp, x, y)
+	end
+	local added = {}
+	for i = 1, ns.MAX_BUTTONS do
+		if not RankInFileCharDB.buttons[i] then
+			SlashCmdList.RANKINFILE("add")
+			added[#added + 1] = i
+		end
+	end
+	Frame.SetPoint = realSetPoint
+	local full = true
+	for i = 1, ns.MAX_BUTTONS do full = full and RankInFileCharDB.buttons[i] ~= nil end
+	check(full and ns.GetButton(24) ~= nil, "buttons can be added up to 24")
+	local s13, s24 = spots[13], spots[24]
+	check(s13 and s13[1] == 0 and s13[2] == -162 and s24 and s24[1] == 11 * 42 and s24[2] == -162,
+		"buttons 13-24 start in a second row under the first")
+	SlashCmdList.RANKINFILE("add")
+	check(printed[#printed]:find("all 24 buttons are in use"), "a 25th button is refused")
+	for _, i in ipairs(added) do ns.RemoveButton(i) end
+end
+
+-- What the client would cast for a click with this mouse button name and
+-- modifier prefix. SecureButton_GetModifiedAttribute takes the first set
+-- attribute of prefix..name..suffix, "*"..name..suffix, prefix..name.."*",
+-- "*"..name.."*", prefix..name, "*"..name and name; "" means do nothing.
+local function Resolve(f, name, mouseButton, prefix)
+	local suffix = mouseButton == "LeftButton" and "1" or mouseButton == "RightButton" and "2"
+		or ("-" .. mouseButton)
+	for _, k in ipairs({ prefix .. name .. suffix, "*" .. name .. suffix, prefix .. name .. "*",
+		"*" .. name .. "*", prefix .. name, "*" .. name, name }) do
+		local v = f:GetAttribute(k)
+		if v ~= nil then
+			if v == "" then return nil end
+			return v
+		end
+	end
+end
+local function Casts(f, mouseButton, prefix)
+	prefix = prefix or ""
+	if Resolve(f, "type", mouseButton, prefix) ~= "spell" then return nil end
+	return Resolve(f, "spell", mouseButton, prefix)
+end
+local function Name(n, m) return _G[("BINDING_NAME_CLICK RankInFileButton%d:%s"):format(n, m)] end
+
+-- Key Bindings > Rank in File: keys that cast the lowest rank, one rank below
+-- the chosen one, or a rank by number, whatever modifier keys are held.
+do
+	local n0 = #book
+	book[n0 + 1] = { name = "Healing Wave", actionID = 331, sub = "Rank 1" }
+	book[n0 + 2] = { name = "Healing Wave", actionID = 332, sub = "Rank 2" }
+	book[n0 + 3] = { name = "Healing Wave", actionID = 547, sub = "Rank 4" } -- Rank 3 not learned
+	index()
+	SlashCmdList.RANKINFILE("add Healing Wave")
+	local n
+	for i = 1, ns.MAX_BUTTONS do
+		local cfg = RankInFileCharDB.buttons[i]
+		if cfg and cfg.family == "Healing Wave" then n = i end
+	end
+	local hw = n and ns.GetButton(n)
+	check(hw and hw:GetAttribute("spell") == 547, "Healing Wave button holds its highest rank")
+	if hw then
+		check(Casts(hw, "Rank1") == 331 and Casts(hw, "Rank2") == 332 and Casts(hw, "Rank4") == 547,
+			"rank keys cast that rank")
+		check(Casts(hw, "Rank3") == nil and Casts(hw, "Rank12") == nil,
+			"a rank key for a rank not learned casts nothing")
+		check(Casts(hw, "Lowest") == 331, "lowest-rank key casts Rank 1")
+		check(Casts(hw, "Below") == 332, "one-below key casts the next rank down (Rank 3 not learned)")
+		check(Casts(hw, "Rank2", "ctrl-shift-") == 332 and Casts(hw, "Lowest", "alt-") == 331
+			and Casts(hw, "Rank3", "shift-") == nil,
+			"rank keys work with modifier keys held")
+		check(Casts(hw, "LeftButton") == 547 and Casts(hw, "LeftButton", "shift-") == 547,
+			"the chosen-rank key is unchanged")
+		check(Name(n, "LeftButton") == ("Button %d: Healing Wave, chosen rank"):format(n)
+			and Name(n, "Lowest") == ("Button %d: Healing Wave, lowest rank"):format(n)
+			and Name(n, "Below") == ("Button %d: Healing Wave, one rank below"):format(n)
+			and Name(n, "Rank2") == ("Button %d: Healing Wave Rank 2"):format(n)
+			and Name(n, "Rank3") == ("Button %d: Healing Wave Rank 3 (not known)"):format(n),
+			"Key Bindings rows are named after the button's spell")
+
+		-- Choosing a rank in combat moves the one-below key with it.
+		inCombat = true
+		Click(hw.rankButtons[2], "LeftButton") -- the menu lists highest first: Rank 2
+		check(hw:GetAttribute("spell") == 332 and Casts(hw, "Below") == 331,
+			"choosing Rank 2 in combat: one below is Rank 1")
+		Click(hw.rankButtons[3], "LeftButton") -- Rank 1
+		check(Casts(hw, "Below") == 331 and Casts(hw, "Lowest") == 331,
+			"at the lowest rank, one below casts that rank")
+		Click(hw.rankButtons[1], "LeftButton") -- Rank 4
+		check(Casts(hw, "Below") == 332 and Casts(hw, "Rank1") == 331, "choosing Rank 4 again: one below is Rank 2")
+		inCombat = false
+		events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
+
+		-- Learning Rank 3 gives it a key, and it becomes one below Rank 4.
+		book[n0 + 4] = { name = "Healing Wave", actionID = 959, sub = "Rank 3" }
+		index()
+		events.scripts.OnEvent(events, "SPELLS_CHANGED")
+		check(Casts(hw, "Rank3") == 959 and Casts(hw, "Below") == 959, "a newly learned rank gets its key")
+		check(Name(n, "Rank3") == ("Button %d: Healing Wave Rank 3"):format(n), "its row drops (not known)")
+
+		-- After a reload the rows carry the saved spell's name as soon as the
+		-- saved settings load, before PLAYER_LOGIN scans the spellbook.
+		local early
+		NewSession(RankInFileCharDB, playerGUID, function() early = Name(n, "Rank2") end)
+		check(early == ("Button %d: Healing Wave Rank 2"):format(n), "rows are named from saved settings before login")
+		hw = ns.GetButton(n)
+
+		-- Removing the button: none of its keys cast anything.
+		ns.RemoveButton(n)
+		local silent = Casts(hw, "LeftButton") == nil and Casts(hw, "Lowest") == nil and Casts(hw, "Below") == nil
+		for k = 1, ns.RANK_KEYS do silent = silent and Casts(hw, "Rank" .. k, "shift-") == nil end
+		check(silent, "a removed button's keys cast nothing")
+		check(Name(n, "Rank2") == ("Button %d (empty) Rank 2"):format(n)
+			and Name(n, "Lowest") == ("Button %d (empty), lowest rank"):format(n),
+			"a removed button's rows say it is empty")
+	end
+	for i = n0 + 4, n0 + 1, -1 do book[i] = nil end
+	index()
+	events.scripts.OnEvent(events, "SPELLS_CHANGED")
+end
+
+-- A rank whose name ("Rank 2") hasn't loaded yet has no number, so it has no
+-- key until the name arrives. The addon asks the client to load it, once, and
+-- rebuilds when SPELL_TEXT_UPDATE or SPELL_DATA_LOAD_RESULT brings a number.
+do
+	local asked = {}
+	local realRequest = C_Spell.RequestLoadSpellData
+	C_Spell.RequestLoadSpellData = function(id) asked[id] = (asked[id] or 0) + 1 end
+	check(events.events.SPELL_TEXT_UPDATE and events.events.SPELL_DATA_LOAD_RESULT,
+		"spell text events registered")
+
+	local n0 = #book
+	book[n0 + 1] = { name = "Lesser Heal", actionID = 2050, sub = "Rank 1" }
+	book[n0 + 2] = { name = "Lesser Heal", actionID = 2052, sub = "" } -- Rank 2, name not loaded
+	book[n0 + 3] = { name = "Lesser Heal", actionID = 2053, sub = "Rank 3" }
+	book[n0 + 4] = { name = "Inner Calm", actionID = 3000, sub = "" } -- has no rank name at all
+	index()
+	SlashCmdList.RANKINFILE("add Lesser Heal")
+	SlashCmdList.RANKINFILE("add Inner Calm")
+	local n, m
+	for i = 1, ns.MAX_BUTTONS do
+		local cfg = RankInFileCharDB.buttons[i]
+		if cfg and cfg.family == "Lesser Heal" then n = i end
+		if cfg and cfg.family == "Inner Calm" then m = i end
+	end
+	local lh = n and ns.GetButton(n)
+	check(lh and m, "Lesser Heal and Inner Calm buttons added")
+	if lh and m then
+		check(Casts(lh, "Rank2") == nil and Name(n, "Rank2"):find("(not known)", 1, true),
+			"a rank without its name yet has no key")
+		check(asked[2052] == 1 and asked[3000] == 1 and asked[2050] == nil,
+			"the client is asked to load ranks without a number, and only those")
+
+		-- Text arrives for a spell that still has no rank number: no rebuild.
+		local rebuilds, realRebuildCheck = 0, lh.SetAttribute
+		lh.SetAttribute = function(self, k, v)
+			if k == "rf-count" then rebuilds = rebuilds + 1 end
+			return realRebuildCheck(self, k, v)
+		end
+		events.scripts.OnEvent(events, "SPELL_DATA_LOAD_RESULT", 3000, true)
+		events.scripts.OnEvent(events, "SPELL_TEXT_UPDATE", 999999)
+		check(rebuilds == 0, "text with no rank number, or for another spell, rebuilds nothing")
+
+		-- Rank 2's name loads: its key and row appear.
+		book[n0 + 2].sub = "Rank 2"
+		events.scripts.OnEvent(events, "SPELL_TEXT_UPDATE", 2052)
+		check(rebuilds >= 1 and Casts(lh, "Rank2") == 2052
+			and Name(n, "Rank2") == ("Button %d: Lesser Heal Rank 2"):format(n),
+			"once the rank's name loads, it gets its key and row")
+		local after = rebuilds
+		events.scripts.OnEvent(events, "SPELL_TEXT_UPDATE", 2052)
+		check(rebuilds == after, "the same spell's text again rebuilds nothing")
+
+		-- Later rebuilds don't ask again, even for the spell with no rank name.
+		events.scripts.OnEvent(events, "SPELLS_CHANGED")
+		check(asked[2052] == 1 and asked[3000] == 1, "each spell is asked for once per session")
+		lh.SetAttribute = nil -- back to the Frame method
+
+		ns.RemoveButton(n)
+		ns.RemoveButton(m)
+	end
+	for i = n0 + 4, n0 + 1, -1 do book[i] = nil end
+	index()
+	events.scripts.OnEvent(events, "SPELLS_CHANGED")
+	C_Spell.RequestLoadSpellData = realRequest
 end
 
 __RESULT =("%d passed, %d failed"):format(passed, failed)

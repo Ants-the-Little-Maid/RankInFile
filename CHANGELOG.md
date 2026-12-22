@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0-beta1 (2026-12-23)
+
+Beta: not yet checked in the Forever client.
+
+- Up to 24 spells per character, up from 12. New floating buttons 13 to 24 start in a second row under the first 12.
+- Key bindings for each rank. Options > Keybindings has a Rank in File section where each button can have keys for its chosen rank, its lowest rank, one rank below the chosen one, and Rank 1 to 12. Rows are named after the button's spell, for example "Button 1: Frostbolt Rank 3". A key for a rank you haven't learned casts nothing.
+- The existing button key bindings moved from the AddOns section to the new Rank in File section. Keys already bound stay bound.
+
 ## 0.4.3 (2026-11-10)
 
 - Removing a button now empties it, so a key still bound to it no longer casts the old spell.

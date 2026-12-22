@@ -55,18 +55,42 @@ shared by all your characters, and each character's buttons are different. An ac
 from an older version still casts the chosen rank, but its icon and label don't follow rank
 changes; `/rf macro <n>` makes a character macro to replace it.
 
-Buttons are saved per character: each character has its own 12, with their own spells, ranks
+Buttons are saved per character: each character has its own 24, with their own spells, ranks
 and positions. Menu direction, scale, lock, floating buttons and the minimap button are shared
 by all your characters.
 
 If you choose the highest rank, the button moves up to new ranks as you learn them.
 If you choose a lower rank, it stays on that rank.
 
+## Keys for each rank
+
+The game's key binding settings (Options > Keybindings) have a **Rank in File** section. Each
+button has these rows, named after its spell:
+
+- **Chosen rank**: the same as clicking the button.
+- **Lowest rank**: usually Rank 1.
+- **One rank below**: the rank under the one you've chosen. It follows rank changes made in
+  combat. On the lowest rank it casts that rank.
+- **Rank 1 to Rank 12**: that rank, whatever the button is set to. A rank you haven't learned
+  shows "(not known)" and its key casts nothing.
+
+For example, with Frostbolt on button 1 and its bar slot on `3`, you could bind `Shift-3` to
+"Button 1: Frostbolt, lowest rank" and `Ctrl-Shift-3` to "Button 1: Frostbolt Rank 3".
+
+- These keys cast straight away and don't change the button's chosen rank. The bar slot keeps
+  showing the chosen rank.
+- Keys belong to a button number, not a spell. If button 1 gets a new spell, its keys cast
+  that spell's ranks.
+- WoW's key bindings are shared by all your characters unless "Character Specific Key
+  Bindings" is ticked. Buttons are per character, so a key for button 1 casts whatever button
+  1 holds on the character you're playing.
+- Picking a key that's already in use takes it off its old action, as with any key binding.
+
 | Command | Does |
 |---|---|
 | `/rf spells` | Open or close the spell picker |
 | `/rf minimap on\|off` | Show or hide the minimap button |
-| `/rf add [spell]` | New button (up to 12) |
+| `/rf add [spell]` | New button (up to 24) |
 | `/rf macro <n>` | Put button n's macro on your cursor, to click into a bar slot |
 | `/rf float on\|off` | Show or hide the floating buttons |
 | `/rf set <n> <spell>` | Change what button n holds |
@@ -109,6 +133,12 @@ Adding, removing and moving buttons only work out of combat. Choosing ranks work
 - The spellbook is rescanned on `SPELLS_CHANGED` and `LEARNED_SPELL_IN_SKILL_LINE`, once per
   burst of those events. If that happens in combat, the rescan waits until combat ends.
 - Removing a button clears its spell, so a key still bound to it casts nothing.
+- Rank keys are `CLICK RankInFileButtonN:Rank3` bindings (also `:Lowest` and `:Below`). The
+  click arrives with that name as its mouse button, so the secure button template reads the
+  `spell-Rank3` attribute. Rank in File sets `*spell-Rank3`; the `*` matches any modifier keys
+  held. Ranks not learned get `*type-Rank3 = ""` (do nothing), so their key doesn't fall back
+  to the chosen rank. The menu's secure snippet updates `*spell-Below` when a rank is chosen,
+  so it works in combat.
 - Cooldowns: `isActive` (never secret) decides whether to show one. Plain times go to
   `SetCooldown`, as in 0.2.0. In instances the start and duration times are secret, and
   `SetCooldown` rejects secret values from addon code (it is `AllowedWhenUntainted`), so
@@ -121,8 +151,8 @@ Adding, removing and moving buttons only work out of combat. Choosing ranks work
 | Check | Result |
 |---|---|
 | Lua 5.1 parse (luaparse 0.3.1), including the three secure snippets | Pass |
-| Smoke test `tests/rankinfile_smoke.lua` (Lua 5.1 in GitHub Actions, fengari locally; stubbed API, including secret values and the move from Rank Flyout) | 161 of 161 passed (0.4.3) |
-| In the Forever client | 0.4.3 not yet run in the client |
+| Smoke test `tests/rankinfile_smoke.lua` (Lua 5.1 in GitHub Actions and locally; stubbed API, including secret values and the move from Rank Flyout) | 193 of 193 passed (0.5.0-beta1) |
+| In the Forever client | 0.5.0-beta1 not yet run in the client |
 
 Points to check in the client:
 
@@ -150,6 +180,11 @@ Points to check in the client:
     that slot (out of combat), and casting from either slot still works in combat.
 14. 0.4.3: after `/rf remove`, a key that was bound to that button casts nothing. Starting
     combat during a Shift-drag gives no blocked-action error.
+15. 0.5.0-beta1: Options > Keybindings shows a Rank in File section with rows named after each
+    button's spell, and spacer rows between buttons. Keys bound there cast the right rank,
+    with and without modifier keys (for example `Ctrl-Shift-3`). The "one rank below" key
+    follows a rank chosen in combat. A "(not known)" rank's key casts nothing. Keys bound to
+    buttons under AddOns before this version still work.
 
 ## Development
 
